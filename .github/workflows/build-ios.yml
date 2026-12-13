@@ -1,0 +1,90 @@
+name: Build iOS app (unsigned IPA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'ClaudeVision/ios/**'
+      - '.github/workflows/build-ios.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      META_APP_ID: ${{ vars.META_APP_ID }}
+      META_CLIENT_TOKEN: ${{ vars.META_CLIENT_TOKEN }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      BUNDLE_ID: ${{ vars.BUNDLE_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          [ -z "$XC" ] && XC=/Applications/Xcode.app
+          sudo xcode-select -s "$XC/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Apply your IDs (Meta app, Apple team, bundle ID)
+        working-directory: ClaudeVision/ios
+        run: |
+          PLIST=ClaudeVision/Info.plist
+          if [ -n "$META_APP_ID" ]; then
+            /usr/libexec/PlistBuddy -c "Set :MWDAT:MetaAppID $META_APP_ID" "$PLIST"
+          fi
+          if [ -n "$META_CLIENT_TOKEN" ]; then
+            /usr/libexec/PlistBuddy -c "Set :MWDAT:ClientToken $META_CLIENT_TOKEN" "$PLIST"
+          fi
+          if [ -n "$APPLE_TEAM_ID" ]; then
+            /usr/libexec/PlistBuddy -c "Set :MWDAT:TeamID $APPLE_TEAM_ID" "$PLIST"
+            sed -i '' "s/DEVELOPMENT_TEAM: \"\"/DEVELOPMENT_TEAM: \"$APPLE_TEAM_ID\"/" project.yml
+          fi
+          if [ -n "$BUNDLE_ID" ]; then
+            sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER: com.claudevision.app/PRODUCT_BUNDLE_IDENTIFIER: $BUNDLE_ID/" project.yml
+          fi
+          /usr/libexec/PlistBuddy -c "Print :MWDAT" "$PLIST"
+          grep -E "BUNDLE_IDENTIFIER|DEVELOPMENT_TEAM" project.yml
+
+      - name: Generate Xcode project
+        working-directory: ClaudeVision/ios
+        run: xcodegen generate
+
+      - name: Build for iPhone (no signing)
+        working-directory: ClaudeVision/ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ClaudeVision.xcodeproj \
+            -scheme ClaudeVision \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build | tail -200
+
+      - name: Package IPA
+        working-directory: ClaudeVision/ios
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "App: $APP"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry ../../VisionClaude.ipa Payload
+          ls -lh ../../VisionClaude.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VisionClaude-ipa
+          path: VisionClaude.ipa
+          retention-days: 30
